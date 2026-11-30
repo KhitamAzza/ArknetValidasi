@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Cek Validasi Siswa</title>
+<style>
+:root {
+  --bg:#0a0e1a; --card:#141b2d; --text:#f8fafc; --muted:#8892a0; --accent:#3b82f6;
+  --green:#10b981; --red:#ef4444; --yellow:#f59e0b; --border:#1e293b;
+}
+* { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+html, body { background:var(--bg); color:var(--text); font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; min-height:100dvh; }
+.app { display:grid; grid-template-columns: minmax(280px, 420px) 1fr; gap:16px; padding:16px; max-width:1100px; margin:0 auto; }
+@media (max-width: 760px) { .app { grid-template-columns: 1fr; } }
+.panel { background:var(--card); border:1px solid var(--border); border-radius:20px; padding:14px; }
+h1 { font-size:16px; font-weight:800; margin-bottom:10px; }
+
+/* camera */
+.cam-wrap { position:relative; border-radius:16px; overflow:hidden; background:#000; aspect-ratio:4/3; }
+.cam-wrap video { width:100%; height:100%; object-fit:cover; transform:scaleX(-1); display:block; }
+.cam-wrap canvas { position:absolute; inset:0; width:100%; height:100%; transform:scaleX(-1); pointer-events:none; }
+.cam-overlay { position:absolute; left:0; right:0; bottom:0; padding:10px 12px; background:linear-gradient(transparent, rgba(0,0,0,.75)); display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.hint { font-size:13px; font-weight:600; }
+.dots { display:flex; gap:6px; }
+.dot { width:14px; height:14px; border-radius:50%; background:rgba(255,255,255,.25); border:2px solid rgba(255,255,255,.4); }
+.dot.on { background:var(--green); border-color:var(--green); }
+.cam-msg { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; text-align:center; padding:20px; font-size:14px; color:var(--muted); }
+.row-btns { display:flex; gap:8px; margin-top:10px; }
+.btn { flex:1; padding:12px; border-radius:12px; border:1px solid var(--border); background:transparent; color:var(--text); font-size:14px; font-weight:600; cursor:pointer; }
+.btn:active { transform:scale(.97); }
+.btn.primary { background:var(--accent); border-color:var(--accent); }
+.debug { margin-top:8px; font-size:11px; color:var(--muted); min-height:14px; }
+
+/* search */
+.search-wrap { position:relative; margin-top:14px; }
+.search { width:100%; padding:14px 16px; font-size:16px; border:2px solid var(--border); border-radius:14px; background:var(--bg); color:var(--text); outline:none; }
+.search:focus { border-color:var(--accent); }
+.sugg { position:absolute; left:0; right:0; top:100%; margin-top:6px; background:var(--card); border:1px solid var(--border); border-radius:14px; overflow:hidden; z-index:20; display:none; max-height:320px; overflow-y:auto; }
+.sugg-item { padding:12px 14px; cursor:pointer; border-bottom:1px solid var(--border); display:flex; gap:10px; align-items:center; }
+.sugg-item:last-child { border-bottom:none; }
+.sugg-item:active, .sugg-item:hover, .sugg-item.active { background:var(--border); }
+.sugg-item.active { box-shadow: inset 3px 0 0 var(--accent); }
+.keys { margin-top:12px; font-size:11px; color:var(--muted); line-height:2; }
+kbd { background:var(--bg); border:1px solid var(--border); border-bottom-width:2px; border-radius:6px; padding:1px 6px; font-family:inherit; font-size:11px; color:var(--text); }
+@media (max-width: 760px) { .keys { display:none; } }
+.sugg-name { font-size:14px; font-weight:700; }
+.sugg-sub { font-size:12px; color:var(--muted); }
+
+/* result */
+.empty { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; min-height:320px; color:var(--muted); text-align:center; }
+.empty .big { font-size:54px; }
+.banner { border-radius:16px; padding:16px; text-align:center; font-weight:800; font-size:22px; margin:12px 0; }
+.banner.ok { background:rgba(16,185,129,.15); border:1px solid var(--green); color:var(--green); }
+.banner.no { background:rgba(239,68,68,.15); border:1px solid var(--red); color:var(--red); }
+.who { display:flex; gap:14px; align-items:center; }
+.photo { width:84px; height:84px; border-radius:16px; object-fit:cover; background:var(--border); flex-shrink:0; display:flex; align-items:center; justify-content:center; font-size:28px; font-weight:800; color:var(--muted); overflow:hidden; }
+.photo img { width:100%; height:100%; object-fit:cover; }
+.who-name { font-size:20px; font-weight:800; }
+.who-sub { font-size:13px; color:var(--muted); margin-top:2px; }
+.reqs { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; }
+.req { border-radius:12px; padding:10px 4px; text-align:center; font-size:12px; font-weight:700; border:1px solid var(--border); }
+.req.ok { background:rgba(16,185,129,.12); color:var(--green); border-color:rgba(16,185,129,.4); }
+.req.no { background:rgba(239,68,68,.12); color:var(--red); border-color:rgba(239,68,68,.4); }
+.req .ic { font-size:20px; display:block; margin-bottom:2px; }
+.detail { margin-top:14px; }
+.detail-row { display:flex; justify-content:space-between; gap:12px; padding:10px 0; border-top:1px solid var(--border); font-size:14px; }
+.detail-row span:first-child { color:var(--muted); }
+.detail-row b.red { color:var(--red); } .detail-row b.green { color:var(--green); } .detail-row b.yellow { color:var(--yellow); }
+.sec-title { font-size:12px; font-weight:800; color:var(--muted); margin:16px 0 4px; letter-spacing:.5px; }
+.manual-item { background:var(--bg); border:1px solid var(--border); border-radius:12px; padding:10px 12px; margin-top:6px; font-size:13px; }
+.class-row { display:flex; align-items:center; gap:10px; padding:10px 12px; border:1px solid var(--border); border-radius:12px; margin-top:6px; cursor:pointer; }
+.class-row:active { background:var(--border); }
+.class-row .badge { margin-left:auto; font-size:12px; font-weight:800; padding:4px 10px; border-radius:20px; }
+.badge.ok { background:rgba(16,185,129,.15); color:var(--green); } .badge.no { background:rgba(239,68,68,.15); color:var(--red); }
+.loading { position:fixed; inset:0; background:rgba(10,14,26,.7); display:none; align-items:center; justify-content:center; z-index:50; }
+.loading.on { display:flex; }
+.spinner { width:40px; height:40px; border:3px solid var(--border); border-top-color:var(--accent); border-radius:50%; animation:spin .7s linear infinite; }
+@keyframes spin { to { transform:rotate(360deg); } }
+.pulse-ok { animation:flash .6s; } @keyframes flash { from { box-shadow:0 0 0 0 rgba(16,185,129,.8);} to { box-shadow:0 0 0 24px rgba(16,185,129,0);} }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- LEFT: camera + manual search -->
+  <div class="panel">
+    <h1>📷 Scan Wajah</h1>
+    <div class="cam-wrap" id="camWrap">
+      <video id="video" autoplay muted playsinline></video>
+      <canvas id="reticle"></canvas>
+      <div class="cam-msg" id="camMsg">Memuat kamera & model wajah…</div>
+      <div class="cam-overlay">
+        <div class="hint" id="hint">Menunggu…</div>
+        <div class="dots" id="dots"><div class="dot"></div><div class="dot"></div><div class="dot"></div></div>
+      </div>
+    </div>
+    <div class="row-btns">
+      <button class="btn" id="btnPause" onclick="toggleScan()">⏸ Jeda kamera</button>
+      <button class="btn" onclick="clearResult()">✕ Bersihkan</button>
+    </div>
+    <div class="row-btns">
+      <button class="btn" id="btnRefresh" onclick="refreshData()">🔄 Muat ulang data</button>
+      <button class="btn" id="btnSound" onclick="toggleSound()">🔊 Suara</button>
+    </div>
+    <div class="debug" id="debug"></div>
+
+    <div class="search-wrap">
+      <input class="search" id="search" type="text" placeholder="Atau cari nama / kelas…" autocomplete="off">
+      <div class="sugg" id="sugg"></div>
+    </div>
+
+    <div class="keys">
+      <kbd>Space</kbd> jeda / lanjut scan &nbsp; <kbd>Ctrl</kbd>+<kbd>K</kbd> atau <kbd>/</kbd> cari<br>
+      <kbd>↑</kbd><kbd>↓</kbd> pilih &nbsp; <kbd>Enter</kbd> buka &nbsp; <kbd>Esc</kbd> bersihkan<br>
+      <kbd>R</kbd> muat ulang data &nbsp; <kbd>M</kbd> suara
+    </div>
+  </div>
+
+  <!-- RIGHT: result -->
+  <div class="panel" id="resultPanel">
+    <div class="empty" id="empty">
+      <div class="big">🛂</div>
+      <div>Arahkan wajah siswa ke kamera<br>atau cari nama secara manual</div>
+    </div>
+    <div id="result" style="display:none;"></div>
+  </div>
+</div>
+<div class="loading" id="loading"><div class="spinner"></div></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api/dist/face-api.js"></script>
+<script src="scanner.js"></script>
+</body>
+</html>
