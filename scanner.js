@@ -803,7 +803,26 @@ function openModal(id, focusId) {
   $(id).classList.add('on');
   if (focusId) setTimeout(() => $(focusId).focus(), 50);
 }
-function closeModals() { MODAL_IDS.forEach(id => $(id).classList.remove('on')); }
+function closeModals() {
+  MODAL_IDS.forEach(id => $(id).classList.remove('on'));
+  const f = $('loginField');
+  if (f) f.innerHTML = '';          // remove the password box so the browser never sees it while idle
+}
+
+// The only password field on the page. It exists just while the login dialog is open,
+// so the browser's password manager has nothing to attach to the search box.
+function mountLoginInput() {
+  const input = document.createElement('input');
+  input.type = 'password';
+  input.id = 'loginPass';
+  input.name = 'admin-code';
+  input.setAttribute('autocomplete', 'new-password');
+  input.setAttribute('data-lpignore', 'true');
+  input.setAttribute('data-1p-ignore', '');
+  $('loginField').innerHTML = '';
+  $('loginField').appendChild(input);
+  return input;
+}
 
 // ---------- session ----------
 function resetIdle() {
@@ -829,7 +848,11 @@ function lockSession(msg) {
 
 function authButton() {
   if (session) lockSession('Terkunci');
-  else { $('loginPass').value = ''; $('loginErr').textContent = ''; openModal('loginModal', 'loginPass'); }
+  else {
+    openModal('loginModal');
+    $('loginErr').textContent = '';
+    mountLoginInput().focus();
+  }
 }
 
 async function submitLogin() {
@@ -838,7 +861,9 @@ async function submitLogin() {
     $('loginErr').textContent = `Terlalu banyak percobaan. Coba lagi ${Math.ceil((lockedUntil - now) / 1000)} dtk.`;
     return;
   }
-  const pass = $('loginPass').value.trim().toLowerCase();
+  const passEl = $('loginPass');
+  if (!passEl) return;
+  const pass = passEl.value.trim().toLowerCase();
   if (!pass) return;
   try {
     const hash = await sha256Hex(pass);

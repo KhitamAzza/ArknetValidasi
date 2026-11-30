@@ -151,7 +151,9 @@ kbd { background:var(--bg); border:1px solid var(--border); border-bottom-width:
     </div><!-- /camSection -->
 
     <div class="search-wrap">
-      <input class="search" id="search" type="text" placeholder="Atau cari nama / kelas…" autocomplete="off">
+      <input class="search" id="search" type="text" name="cari-siswa" placeholder="Atau cari nama / kelas…"
+             autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+             data-lpignore="true" data-1p-ignore data-form-type="other">
       <div class="sugg" id="sugg"></div>
     </div>
 
@@ -178,7 +180,7 @@ kbd { background:var(--bg); border:1px solid var(--border); border-bottom-width:
     <div class="sub">Dibutuhkan untuk mencatat pembayaran denda.</div>
     <div class="field">
       <label>Password</label>
-      <input type="password" id="loginPass" autocomplete="off">
+      <div id="loginField"></div><!-- the password box is created only while this dialog is open -->
       <div class="help err" id="loginErr"></div>
     </div>
     <div class="modal-btns">
