@@ -24,6 +24,10 @@ let streak = { id: null, count: 0, dists: [] };
 let shownId = null;             // student currently displayed
 let shownKelas = null;          // class list currently displayed (for refresh)
 let suggItems = [], suggIndex = -1;
+let viewMode = 'camera';        // 'camera' | 'manual'
+try { viewMode = localStorage.getItem('scannerView') === 'manual' ? 'manual' : 'camera'; } catch (e) { /* ignore */ }
+let modelsLoaded = false, camBusy = false, loopStarted = false;
+let lastShown = null;           // { s, meta } of the student card on screen
 
 const $ = (id) => document.getElementById(id);
 const video = $('video'), hint = $('hint'), debug = $('debug');
@@ -192,6 +196,7 @@ function initials(name) {
 }
 
 function showStudent(s, meta) {
+  lastShown = { s, meta };
   $('empty').style.display = 'none';
   const box = $('result');
   box.style.display = 'block';
@@ -234,16 +239,22 @@ function showStudent(s, meta) {
       <div class="detail-row"><span>Sisa denda</span><b class="${d.sisa > 0 ? 'red' : 'green'}">${d.sisa > 0 ? rupiah(d.sisa) : 'Lunas'}</b></div>
       <div class="detail-row"><span>Poin (batas ${p.threshold})</span><b class="${p.net < p.threshold ? 'red' : 'green'}">${p.net}</b></div>
       <div class="detail-row"><span>Kehadiran</span><b>Hadir ${a.hadir} • Alpha ${a.alpha} • Telat ${a.terlambat} • Pagi ${a.pagi}</b></div>
-      ${p.redemption ? `<div class="detail-row"><span>Penebusan poin</span><b class="green">+${p.redemption}</b></div>` : ''}
+      ${(a.alpha + a.terlambat + a.pagi) > 0 ? `<button class="expander" data-exp="att"></button><div class="exp-body" id="expAtt"></div>` : ''}
+      ${p.redemption ? `<div class="detail-row"><span>Penebusan poin</span><b class="green">+${p.redemption}</b></div>
+      <button class="expander" data-exp="red"></button><div class="exp-body" id="expRed"></div>` : ''}
     </div>
     ${manualHtml}
+    ${actionsHtml(s)}
   `;
+  bindActions(box);
+  initExpanders(box, s);
   // restart the flash animation
   const banner = box.querySelector('.banner');
   if (banner) { banner.classList.remove('pulse-ok'); void banner.offsetWidth; if (s.ready) banner.classList.add('pulse-ok'); }
 }
 
 function showClass(kelas, list) {
+  lastShown = null;
   $('empty').style.display = 'none';
   const box = $('result');
   box.style.display = 'block';
@@ -263,6 +274,7 @@ function showClass(kelas, list) {
 }
 
 function clearResult() {
+  lastShown = null;
   shownId = null;
   shownKelas = null;
   setReticle(null);
@@ -270,7 +282,7 @@ function clearResult() {
   $('result').style.display = 'none';
   $('result').innerHTML = '';
   $('empty').style.display = 'flex';
-  if (!scanning) toggleScan();
+  if (!scanning && viewMode === 'camera') toggleScan();
 }
 
 // ============================================
@@ -583,6 +595,7 @@ function tone(freq, start, dur, type = 'sine', vol = 0.12) {
 
 function playBlip(n) { tone(480 + n * 150, 0, 0.07, 'triangle', 0.07); }
 function playOk() { [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => tone(f, i * 0.09, 0.24, 'sine', 0.14)); }
+function playSaved() { tone(880, 0, 0.1, 'sine', 0.12); tone(1318.5, 0.1, 0.18, 'sine', 0.12); }
 function playNo() { tone(196, 0, 0.18, 'sawtooth', 0.11); tone(155.56, 0.22, 0.34, 'sawtooth', 0.11); }
 
 function playResult(ok) {
@@ -612,6 +625,7 @@ async function refreshData() {
   loading(true);
   try {
     await Promise.all([loadConfig(), loadRoster()]);
+    Object.keys(detailCache).forEach(k => delete detailCache[k]);
     if (shownId) await openStudent(shownId, 'refresh');
     else if (shownKelas) await openClass(shownKelas);
     hint.textContent = 'Data diperbarui ✓';
@@ -623,9 +637,324 @@ async function refreshData() {
 }
 
 // ============================================
+// LAZY DETAILS (only fetched when the admin opens them)
+//   - Kehadiran: the dates of ALPHA / TERLAMBAT / PAGI (HADIR rows are never downloaded)
+//   - Penebusan poin: who gave each redemption
+// Results are cached per student until "Muat ulang data", so closing and
+// re-opening a section does not download anything again.
+// ============================================
+const detailCache = {};            // `${studentId}|att|red` -> rows
+const detailInflight = new Set();
+let expState = { id: null, att: false, red: false };
+
+const EXP_LABELS = {
+  att: ['▸ Lihat tanggal alpha / terlambat / pagi', '▾ Sembunyikan rincian kehadiran'],
+  red: ['▸ Lihat siapa yang menginput', '▾ Sembunyikan rincian penebusan']
+};
+
+function initExpanders(box, s) {
+  if (expState.id !== s.id) expState = { id: s.id, att: false, red: false };
+  box.querySelectorAll('[data-exp]').forEach(btn => { btn.onclick = () => toggleDetail(btn.dataset.exp); });
+  ['att', 'red'].forEach(kind => {
+    renderExpander(kind);
+    // re-render after login/lock/refresh: if it was open, show it again (fetches only if not cached)
+    if (expState[kind] && !detailCache[s.id + '|' + kind]) loadDetail(kind, s.id);
+  });
+}
+
+async function toggleDetail(kind) {
+  if (!lastShown) return;
+  const id = lastShown.s.id;
+  expState[kind] = !expState[kind];
+  renderExpander(kind);
+  if (expState[kind] && !detailCache[id + '|' + kind]) await loadDetail(kind, id);
+}
+
+function statusChip(status) {
+  const st = (status || '').trim().toUpperCase();
+  const cls = st === 'ALPHA' ? 'red' : (st === 'HADIR' ? 'green' : 'yellow');
+  return `<span class="chip ${cls}">${esc(st || '-')}</span>`;
+}
+
+function renderExpander(kind) {
+  const btn = document.querySelector(`[data-exp="${kind}"]`);
+  const body = $(kind === 'att' ? 'expAtt' : 'expRed');
+  if (!btn || !body || !lastShown) return;
+  const id = lastShown.s.id;
+  const open = expState.id === id && expState[kind];
+
+  btn.textContent = EXP_LABELS[kind][open ? 1 : 0];
+  body.classList.toggle('on', open);
+  if (!open) return;
+
+  const rows = detailCache[id + '|' + kind];
+  if (!rows) { body.innerHTML = `<div class="exp-note">Memuat…</div>`; return; }
+  if (rows.length === 0) { body.innerHTML = `<div class="exp-note">Tidak ada data</div>`; return; }
+
+  if (kind === 'att') {
+    body.innerHTML = rows.map(r => `
+      <div class="exp-row">
+        ${statusChip(r.status)}
+        <div class="grow">
+          <div>${esc(r.date)}</div>
+          <div class="meta">dicatat oleh ${esc(r.operator || '-')}</div>
+        </div>
+      </div>`).join('');
+  } else {
+    body.innerHTML = rows.map(r => `
+      <div class="exp-row">
+        <span class="chip green">+${r.poin}</span>
+        <div class="grow">
+          <div>${esc(r.deskripsi || '-')}</div>
+          <div class="meta">oleh ${esc(r.guru || '-')} • ${r.created_at ? new Date(r.created_at).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' }) : '-'}</div>
+        </div>
+      </div>`).join('');
+  }
+}
+
+async function loadDetail(kind, id) {
+  const key = id + '|' + kind;
+  if (detailInflight.has(key)) return;
+  detailInflight.add(key);
+  try {
+    let query;
+    if (kind === 'att') {
+      // Only the days that matter: everything except HADIR.
+      query = sb.from('AttendanceV2')
+        .select('date, status, operator')
+        .eq('student_id', id).eq('semester', semester)
+        .not('status', 'ilike', 'hadir')
+        .order('id', { ascending: false })
+        .limit(200);
+    } else {
+      query = sb.from('Redemptions')
+        .select('poin, deskripsi, guru, created_at')
+        .eq('student_id', id).eq('semester', semester)
+        .order('created_at', { ascending: false })
+        .limit(200);
+    }
+    const { data, error } = await query;
+    if (error) throw error;
+    detailCache[key] = data || [];
+  } catch (err) {
+    console.error(err);
+    toast('Gagal memuat rincian: ' + err.message, 'err');
+    if (expState.id === id) expState[kind] = false;   // collapse so the next click retries
+  } finally {
+    detailInflight.delete(key);
+    if (lastShown && lastShown.s.id === id) renderExpander(kind);
+  }
+}
+
+// ============================================
+// ADMIN: LOGIN + WRITE ACTIONS
+// Same rules as the admin web app:
+//   - Admin  : a payment is self-confirmed ("Diterima oleh ...") with received_at today.
+//   - Tatib  : a payment is saved WITHOUT a note, so it shows up as "belum diterima admin"
+//              on the main app until an admin confirms the hand-over.
+// Every payment records who entered it (bayardenda.submitter).
+//
+// Passwords are stored here only as SHA-256 hashes of the lowercase password.
+// That hides them from a casual look at the source, but this check still runs in the
+// browser: it is a gate for the desk, not real security.
+// ============================================
+const ADMINS = [
+  { hash: '3227c613ffc7bfe996251a87c355ad7c252c406995236fe36309f0cfd171ec16', name: 'Chusnul Khitam Azza', role: 'admin' },
+  { hash: 'a7a21ff6f78ea072c5cfe672bf8911b2c347ef68662434d0a26dc3b1cc4b7ae0', name: 'Hernanda', role: 'admin' },
+  { hash: '15c85e7db08da79eb9c2959687715de2c63509d881ebe74cc1d96db8d9e8f8bb', name: 'Syamsul Arif', role: 'tatib' },
+  { hash: '1e6a1c4d67850d0f660bf6d852ec53808c4af92ede043795690b564828265620', name: 'Masduki Zen', role: 'tatib' },
+  { hash: '8cf4e8b59b645ed282f796546071a59cd8097f4885609dbaff6593c6440e17a9', name: 'Bu Shofi (BK)', role: 'tatib' },
+  { hash: '9a9bf4604894d5fb46a7ee5fc7765949c9678a92f6608023556df4a1af338ad1', name: 'Bu Avi farida (BK)', role: 'tatib' }
+];
+const IDLE_LOCK_MS = 5 * 60 * 1000;   // auto-lock after 5 minutes without touching the page
+const MAX_BAD_LOGINS = 5;
+const LOGIN_COOLDOWN_MS = 30 * 1000;
+
+let session = null;                   // { name, role } — memory only, gone on reload
+let idleTimer = null;
+let badLogins = 0, lockedUntil = 0;
+let busyWrite = false;
+
+const roleLabel = (r) => (r === 'tatib' ? 'Tatib' : 'Admin');
+
+async function sha256Hex(text) {
+  if (!window.crypto || !crypto.subtle) throw new Error('Butuh HTTPS untuk login');
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function todayJakarta() {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date());
+}
+
+function toast(msg, type = 'info') {
+  const t = $('toast');
+  t.textContent = msg;
+  t.className = 'toast on ' + type;
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => { t.className = 'toast ' + type; }, 2600);
+}
+
+// ---------- modals ----------
+const MODAL_IDS = ['loginModal', 'payModal'];
+function anyModalOpen() { return MODAL_IDS.some(id => $(id).classList.contains('on')); }
+function openModal(id, focusId) {
+  closeModals();
+  $(id).classList.add('on');
+  if (focusId) setTimeout(() => $(focusId).focus(), 50);
+}
+function closeModals() { MODAL_IDS.forEach(id => $(id).classList.remove('on')); }
+
+// ---------- session ----------
+function resetIdle() {
+  clearTimeout(idleTimer);
+  if (session) idleTimer = setTimeout(() => lockSession('Dikunci otomatis (tidak aktif)'), IDLE_LOCK_MS);
+}
+['pointerdown', 'keydown', 'pointermove'].forEach(ev => document.addEventListener(ev, resetIdle, { passive: true }));
+
+function updateAuthUI() {
+  const chip = $('authChip');
+  if (session) { chip.textContent = `🔓 ${session.name} (${roleLabel(session.role)})`; chip.classList.add('on'); }
+  else { chip.textContent = '🔒 Login admin'; chip.classList.remove('on'); }
+  if (lastShown) showStudent(lastShown.s, lastShown.meta);   // show / hide action buttons
+}
+
+function lockSession(msg) {
+  session = null;
+  clearTimeout(idleTimer);
+  closeModals();
+  updateAuthUI();
+  if (msg) toast(msg, 'info');
+}
+
+function authButton() {
+  if (session) lockSession('Terkunci');
+  else { $('loginPass').value = ''; $('loginErr').textContent = ''; openModal('loginModal', 'loginPass'); }
+}
+
+async function submitLogin() {
+  const now = Date.now();
+  if (now < lockedUntil) {
+    $('loginErr').textContent = `Terlalu banyak percobaan. Coba lagi ${Math.ceil((lockedUntil - now) / 1000)} dtk.`;
+    return;
+  }
+  const pass = $('loginPass').value.trim().toLowerCase();
+  if (!pass) return;
+  try {
+    const hash = await sha256Hex(pass);
+    const match = ADMINS.find(a => a.hash === hash);
+    if (!match) {
+      badLogins++;
+      if (badLogins >= MAX_BAD_LOGINS) { badLogins = 0; lockedUntil = Date.now() + LOGIN_COOLDOWN_MS; }
+      $('loginErr').textContent = '❌ Password salah';
+      $('loginPass').value = '';
+      $('loginPass').focus();
+      return;
+    }
+    badLogins = 0;
+    session = { name: match.name, role: match.role };
+    closeModals();
+    resetIdle();
+    updateAuthUI();
+    toast(`Masuk sebagai ${match.name} (${roleLabel(match.role)})`, 'ok');
+  } catch (err) {
+    $('loginErr').textContent = err.message;
+  }
+}
+
+// ---------- action buttons on the student card ----------
+function actionsHtml(s) {
+  if (!session) {
+    return `<div class="locked-note">🔒 Login admin (<kbd>L</kbd>) untuk mencatat pembayaran denda</div>`;
+  }
+  const canPay = s.denda.sisa > 0;
+  return `
+    <div class="actions">
+      <button class="btn good" data-act="pay" ${canPay ? '' : 'disabled style="opacity:.4;cursor:not-allowed;"'}>${canPay ? '💰 Catat bayar denda' : '✓ Denda lunas'}</button>
+    </div>`;
+}
+
+function bindActions(box) {
+  box.querySelectorAll('[data-act]').forEach(btn => {
+    btn.onclick = () => { if (btn.dataset.act === 'pay') openPayModal(); };
+  });
+}
+
+// ---------- payment ----------
+function digitsOnly(v) { return parseInt(String(v || '').replace(/\D/g, ''), 10) || 0; }
+
+function openPayModal() {
+  if (!session || !lastShown) return;
+  const s = lastShown.s;
+  if (s.denda.sisa <= 0) { toast('Denda siswa ini sudah lunas', 'info'); return; }
+  $('payWho').textContent = `${s.nama} • ${s.kelas} • sisa ${rupiah(s.denda.sisa)}`;
+  $('payAmount').value = '';
+  $('payHelp').className = 'help';
+  $('payHelp').textContent = session.role === 'tatib'
+    ? 'Tatib: pembayaran menunggu konfirmasi admin di aplikasi utama.'
+    : 'Admin: pembayaran langsung tercatat diterima.';
+  openModal('payModal', 'payAmount');
+}
+
+function fillPayFull() {
+  if (!lastShown) return;
+  $('payAmount').value = lastShown.s.denda.sisa.toLocaleString('id-ID');
+}
+
+$('payAmount').addEventListener('input', () => {
+  const n = digitsOnly($('payAmount').value);
+  $('payAmount').value = n ? n.toLocaleString('id-ID') : '';
+  const sisa = lastShown ? lastShown.s.denda.sisa : 0;
+  const help = $('payHelp');
+  if (n > sisa) { help.textContent = `Melebihi sisa denda (${rupiah(sisa)})`; help.className = 'help err'; }
+  else { help.textContent = `Maksimal: ${rupiah(sisa)}`; help.className = 'help'; }
+});
+$('payAmount').addEventListener('keydown', (e) => { if (e.key === 'Enter') submitPayment(); });
+
+async function submitPayment() {
+  if (!session || !lastShown || busyWrite) return;
+  const target = lastShown.s;
+  const amount = digitsOnly($('payAmount').value);
+  if (amount <= 0) { toast('Jumlah pembayaran harus lebih dari 0', 'err'); return; }
+
+  busyWrite = true; $('payBtn').disabled = true; loading(true);
+  try {
+    // Re-check the balance right before writing — it may have changed since the card was opened.
+    const [fresh] = await fetchAndCompute([target.id]);
+    const sisa = fresh ? fresh.denda.sisa : 0;
+    if (sisa <= 0) { toast('Denda siswa ini sudah lunas', 'info'); closeModals(); await openStudent(target.id, 'refresh'); return; }
+    if (amount > sisa) { toast(`Melebihi sisa denda (${rupiah(sisa)})`, 'err'); return; }
+
+    const row = { student_id: target.id, amount, submitter: session.name, semester };
+    if (session.role === 'admin') {
+      row.note = `Diterima oleh ${session.name}`;
+      row.received_at = todayJakarta();
+    }                                   // tatib: note stays NULL = waiting for admin hand-over
+    const { error } = await sb.from('bayardenda').insert(row);
+    if (error) throw error;
+
+    closeModals();
+    toast(`✓ Pembayaran ${rupiah(amount)} dicatat (${session.name})`, 'ok');
+    playSaved();
+    await openStudent(target.id, 'refresh');
+  } catch (err) {
+    console.error(err);
+    toast('Gagal menyimpan: ' + err.message, 'err');
+  } finally {
+    busyWrite = false; $('payBtn').disabled = false; loading(false);
+  }
+}
+
+// ============================================
 // HOTKEYS
 // ============================================
 document.addEventListener('keydown', (e) => {
+  // While a login/payment dialog is open, only Esc is handled here.
+  if (anyModalOpen()) {
+    if (e.key === 'Escape') closeModals();
+    else if (e.key === 'Enter' && $('loginModal').classList.contains('on')) submitLogin();
+    return;
+  }
   const typing = ['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName);
 
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -643,46 +972,98 @@ document.addEventListener('keydown', (e) => {
 
   if (document.activeElement?.tagName === 'BUTTON') document.activeElement.blur(); // Space shouldn't also "click" it
 
-  if (e.code === 'Space') { e.preventDefault(); toggleScan(); }
+  if (e.code === 'Space') { e.preventDefault(); if (viewMode === 'camera') toggleScan(); }
   else if (e.key === '/') { e.preventDefault(); focusSearch(); }
   else if (e.key === 'r' || e.key === 'R') { refreshData(); }
   else if (e.key === 'm' || e.key === 'M') { toggleSound(); }
+  else if (e.key === 'l' || e.key === 'L') { authButton(); }
+  else if (e.key === 'v' || e.key === 'V') { setView(viewMode === 'camera' ? 'manual' : 'camera'); }
   else if (e.key === 'Escape') { clearResult(); }
 });
 
 // ============================================
 // START
 // ============================================
+function stopCamera() {
+  const stream = video.srcObject;
+  if (stream) stream.getTracks().forEach(t => t.stop());   // releases the webcam light too
+  video.srcObject = null;
+}
+
+async function startCamera() {
+  if (camBusy || video.srcObject) return;
+  camBusy = true;
+  $('camMsg').style.display = 'flex';
+  $('camMsg').textContent = 'Memuat kamera & model wajah…';
+  try {
+    if (!modelsLoaded) {
+      await Promise.all([
+        faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
+        faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
+        faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL)
+      ]);
+      modelsLoaded = true;
+    }
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false
+    });
+    // The admin may have switched to manual view while the camera was starting.
+    if (viewMode !== 'camera') { stream.getTracks().forEach(t => t.stop()); return; }
+
+    video.srcObject = stream;
+    await new Promise(res => { video.onloadedmetadata = res; });
+    $('camWrap').style.aspectRatio = video.videoWidth + ' / ' + video.videoHeight;
+    $('camMsg').style.display = 'none';
+    scanning = true;
+    $('btnPause').textContent = '⏸ Jeda kamera';
+    hint.textContent = 'Mencari wajah…';
+    if (!loopStarted) { loopStarted = true; scanLoop(); }
+  } catch (err) {
+    console.error(err);
+    $('camMsg').textContent = 'Kamera tidak bisa dipakai (' + (err.message || err.name) + '). Pakai mode Manual.';
+    hint.textContent = 'Kamera mati';
+  } finally {
+    camBusy = false;
+  }
+}
+
+function updateViewBtns() {
+  $('segCamera').classList.toggle('on', viewMode === 'camera');
+  $('segManual').classList.toggle('on', viewMode === 'manual');
+}
+
+// Camera view = webcam + face scan. Manual view = name/class search only,
+// with the webcam fully switched off (no scanning, no camera light).
+function setView(mode) {
+  if (mode !== 'camera' && mode !== 'manual') return;
+  viewMode = mode;
+  try { localStorage.setItem('scannerView', mode); } catch (e) { /* ignore */ }
+  $('camSection').style.display = mode === 'camera' ? 'block' : 'none';
+  updateViewBtns();
+
+  if (mode === 'manual') {
+    scanning = false;
+    resetStreak();
+    setReticle(null);
+    stopCamera();
+    focusSearch();
+  } else {
+    startCamera();
+  }
+}
+
 async function start() {
   try {
     await Promise.all([loadConfig(), loadRoster()]);
   } catch (err) {
     console.error(err);
     $('camMsg').textContent = 'Gagal memuat data dari server. Pencarian manual & scan tidak tersedia.';
+    toast('Gagal memuat data dari server', 'err');
     return;
   }
-
-  try {
-    await Promise.all([
-      faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
-      faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL),
-      faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL)
-    ]);
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false
-    });
-    video.srcObject = stream;
-    await new Promise(res => { video.onloadedmetadata = res; });
-    $('camWrap').style.aspectRatio = video.videoWidth + ' / ' + video.videoHeight;
-    $('camMsg').style.display = 'none';
-    hint.textContent = 'Mencari wajah…';
-    scanLoop();
-  } catch (err) {
-    console.error(err);
-    $('camMsg').textContent = 'Kamera tidak bisa dipakai (' + (err.message || err.name) + '). Gunakan pencarian manual.';
-    hint.textContent = 'Kamera mati';
-  }
+  setView(viewMode);   // opens in whichever view was used last
 }
 
 updateSoundBtn();
+updateViewBtns();
 start();
