@@ -113,18 +113,25 @@ async function loadRoster() {
   roster = all;
 }
 
-async function fetchAndCompute(ids) {
+// lite = class overview: skips HADIR rows, photos and manual-penalty reasons.
+// Eligibility only depends on the days a student was NOT present, so this is a fraction of the data.
+async function fetchAndCompute(ids, { lite = false } = {}) {
   const { data: students, error: sErr } = await sb.from('Database')
-    .select('id, nama, kelas, ekstra, syarat_khusus, photo_url').in('id', ids);
+    .select(lite ? 'id, nama, kelas, ekstra, syarat_khusus' : 'id, nama, kelas, ekstra, syarat_khusus, photo_url').in('id', ids);
   if (sErr) throw sErr;
 
+  let attQ = sb.from('AttendanceV2').select('student_id, status, date').eq('semester', semester).in('student_id', ids);
+  if (lite) attQ = attQ.not('status', 'ilike', 'hadir');
+
   const [att, reg, red, pay, man] = await Promise.all([
-    sb.from('AttendanceV2').select('student_id, status, date').eq('semester', semester).in('student_id', ids),
-    sb.from('registrations').select('student_id, status, ekstra, created_at').in('student_id', ids),
+    attQ,
+    sb.from('registrations').select(lite ? 'student_id, status' : 'student_id, status, ekstra, created_at').in('student_id', ids),
     sb.from('Redemptions').select('student_id, poin').eq('semester', semester).in('student_id', ids),
     sb.from('bayardenda').select('student_id, amount').eq('semester', semester).in('student_id', ids),
-    sb.from('PoinManual').select('student_id, poin, alasan, diinput_oleh, created_at')
-      .eq('semester', semester).eq('dibatalkan', false).in('student_id', ids).order('created_at', { ascending: false })
+    lite
+      ? sb.from('PoinManual').select('student_id, poin').eq('semester', semester).eq('dibatalkan', false).in('student_id', ids)
+      : sb.from('PoinManual').select('student_id, poin, alasan, diinput_oleh, created_at')
+          .eq('semester', semester).eq('dibatalkan', false).in('student_id', ids).order('created_at', { ascending: false })
   ]);
   [att, reg, red, pay, man].forEach(r => { if (r.error) console.error('query failed', r.error); });
 
@@ -231,8 +238,6 @@ function showStudent(s, meta) {
     </div>
 
     <div class="reqs">${reqs}</div>
-    <button class="expander" data-exp="kls" style="margin-top:10px;"></button>
-    <div class="exp-body" id="expKls"></div>
 
     <div class="detail">
       <div class="detail-row"><span>Ekskul</span><b class="${s.regStatus === 'accepted' ? 'green' : 'red'}">${esc(regStatusLabel(s.regStatus))}</b></div>
@@ -255,27 +260,139 @@ function showStudent(s, meta) {
   if (banner) { banner.classList.remove('pulse-ok'); void banner.offsetWidth; if (s.ready) banner.classList.add('pulse-ok'); }
 }
 
-function showClass(kelas, list) {
+function showClass(kelas, rawList) {
   lastShown = null;
   $('empty').style.display = 'none';
   const box = $('result');
   box.style.display = 'block';
+
+  const list = [...rawList].sort((a, b) => b.score - a.score || a.nama.localeCompare(b.nama));
+  const total = list.length;
   const ready = list.filter(s => s.ready).length;
+  const not = total - ready;
+  const pct = total ? Math.round((ready / total) * 100) : 0;
+
+  const fails = {};
+  list.forEach(s => s.requirements.forEach(r => { if (!r.ok) fails[r.label] = (fails[r.label] || 0) + 1; }));
+  const failLine = Object.entries(fails).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(k)}: ${v}`).join(' • ');
+
   box.innerHTML = `
-    <div class="who-name">${esc(kelas)}</div>
-    <div class="who-sub">${ready} / ${list.length} siap validasi — ketuk nama untuk detail</div>
+    <button class="back-link" data-back>← Semua kelas</button>
+    <div class="kls-top"><b style="font-size:20px;">${esc(kelas)}</b><span class="who-sub">${total} siswa • ${pct}% siap</span></div>
+    <div class="kls-bar"><div class="kls-fill" style="width:${pct}%"></div></div>
+    <div class="kls-nums">
+      <div class="kls-num ok"><span class="n">${ready}</span>siap validasi</div>
+      <div class="kls-num no"><span class="n">${not}</span>belum siap</div>
+    </div>
+    ${failLine ? `<div class="kls-fails">Yang paling sering kurang — ${failLine}</div>` : `<div class="kls-fails">Semua siswa di kelas ini sudah memenuhi syarat 🎉</div>`}
+    <div class="sec-title">DAFTAR SISWA — ketuk nama untuk detail</div>
     ${list.map(s => `
       <div class="class-row" data-id="${esc(s.id)}">
         <div><div class="sugg-name">${esc(s.nama)}</div><div class="sugg-sub">${s.score}/4 syarat</div></div>
         <span class="badge ${s.ready ? 'ok' : 'no'}">${s.ready ? 'SIAP' : 'BELUM'}</span>
       </div>`).join('')}
   `;
+  box.querySelector('[data-back]').onclick = openClassIndex;
   box.querySelectorAll('.class-row').forEach(el => {
     el.onclick = () => openStudent(el.dataset.id, 'manual');
   });
 }
 
+// ============================================
+// CLASS OVERVIEW (the "Status kelas" button / K key)
+// The list of classes comes from the roster that is already loaded, so opening it is free.
+// A class is only calculated when you open it (or press "Hitung semua kelas"), then cached.
+// ============================================
+let showingClassIndex = false;
+const calcInflight = new Map();
+
+async function getClassList(kelas) {
+  if (classCache[kelas]) return classCache[kelas];
+  if (calcInflight.has(kelas)) return calcInflight.get(kelas);
+  const p = (async () => {
+    const ids = roster.filter(s => s.kelas === kelas).map(s => s.id);
+    const list = await fetchAndCompute(ids, { lite: true });
+    classCache[kelas] = list;
+    return list;
+  })();
+  calcInflight.set(kelas, p);
+  try { return await p; } finally { calcInflight.delete(kelas); }
+}
+
+function classNames() {
+  const count = {};
+  roster.forEach(s => { count[s.kelas] = (count[s.kelas] || 0) + 1; });
+  return Object.keys(count)
+    .sort((a, b) => a.localeCompare(b, 'id', { numeric: true }))
+    .map(kelas => ({ kelas, total: count[kelas] }));
+}
+
+function openClassIndex() {
+  pauseForManual();               // a passing face must not replace the overview
+  showingClassIndex = true;
+  shownKelas = null; shownId = null; lastShown = null;
+  renderClassIndex();
+}
+
+function renderClassIndex() {
+  $('empty').style.display = 'none';
+  const box = $('result');
+  box.style.display = 'block';
+
+  const classes = classNames();
+  const done = classes.filter(c => classCache[c.kelas]);
+  const sum = done.reduce((acc, c) => {
+    const l = classCache[c.kelas];
+    acc.ready += l.filter(s => s.ready).length; acc.total += l.length; return acc;
+  }, { ready: 0, total: 0 });
+
+  const rows = classes.map(c => {
+    const l = classCache[c.kelas];
+    if (!l) {
+      return `<div class="class-pick" data-kelas="${esc(c.kelas)}">
+        <div class="grow"><div class="sugg-name">${esc(c.kelas)}</div><div class="sugg-sub">${c.total} siswa</div></div>
+        <span class="sugg-sub">hitung ›</span></div>`;
+    }
+    const r = l.filter(s => s.ready).length, pct = l.length ? Math.round((r / l.length) * 100) : 0;
+    return `<div class="class-pick" data-kelas="${esc(c.kelas)}">
+      <div class="grow"><div class="sugg-name">${esc(c.kelas)}</div><div class="sugg-sub">${r} siap • ${l.length - r} belum • ${l.length} siswa</div>
+        <div class="mini"><div style="width:${pct}%"></div></div></div>
+      <span class="badge ${pct === 100 ? 'ok' : 'no'}">${pct}%</span></div>`;
+  }).join('');
+
+  const allDone = done.length === classes.length && classes.length > 0;
+  box.innerHTML = `
+    <div class="who-name">Status Kelas</div>
+    <div class="who-sub">${classes.length} kelas • ketuk kelas untuk melihat siswa yang siap / belum</div>
+    ${done.length ? `<div class="kls-fails">Sudah dihitung: ${done.length} kelas • ${sum.ready} dari ${sum.total} siswa siap validasi${allDone ? ' (seluruh sekolah)' : ''}</div>` : ''}
+    ${allDone ? '' : `<button class="btn" id="calcAllBtn" style="width:100%;margin:10px 0 4px;">📊 Hitung semua kelas</button>`}
+    ${rows}`;
+
+  box.querySelectorAll('.class-pick').forEach(el => { el.onclick = () => openClass(el.dataset.kelas); });
+  const btn = $('calcAllBtn');
+  if (btn) btn.onclick = calcAllClasses;
+}
+
+async function calcAllClasses() {
+  const pending = classNames().map(c => c.kelas).filter(k => !classCache[k]);
+  if (!pending.length) return;
+  const btn = $('calcAllBtn');
+  if (btn) btn.disabled = true;
+  try {
+    for (let i = 0; i < pending.length; i += 3) {
+      await Promise.all(pending.slice(i, i + 3).map(getClassList));
+      const b = $('calcAllBtn');
+      if (b && showingClassIndex) b.textContent = `Menghitung ${Math.min(i + 3, pending.length)}/${pending.length}…`;
+    }
+  } catch (err) {
+    console.error(err);
+    toast('Gagal menghitung: ' + err.message, 'err');
+  }
+  if (showingClassIndex) renderClassIndex();
+}
+
 function clearResult() {
+  showingClassIndex = false;
   lastShown = null;
   shownId = null;
   shownKelas = null;
@@ -295,6 +412,7 @@ async function openStudent(id, source, meta) {
   try {
     const [s] = await fetchAndCompute([id]);
     if (s) {
+      showingClassIndex = false;
       showStudent(s, meta);
       shownId = id;
       shownKelas = null;
@@ -313,14 +431,14 @@ async function openStudent(id, source, meta) {
 async function openClass(kelas) {
   loading(true);
   try {
-    const ids = roster.filter(s => s.kelas === kelas).map(s => s.id);
-    const list = await fetchAndCompute(ids);
-    list.sort((a, b) => b.score - a.score || a.nama.localeCompare(b.nama));
+    const list = await getClassList(kelas);
+    showingClassIndex = false;
     showClass(kelas, list);
     shownKelas = kelas;
     shownId = null;
   } catch (err) {
     console.error(err);
+    toast('Gagal memuat kelas: ' + err.message, 'err');
   }
   loading(false);
 }
@@ -631,6 +749,7 @@ async function refreshData() {
     Object.keys(classCache).forEach(k => delete classCache[k]);
     if (shownId) await openStudent(shownId, 'refresh');
     else if (shownKelas) await openClass(shownKelas);
+    else if (showingClassIndex) renderClassIndex();
     hint.textContent = 'Data diperbarui ✓';
   } catch (err) {
     console.error(err);
@@ -653,21 +772,16 @@ let expState = { id: null, att: false, red: false, kls: false };
 
 const EXP_LABELS = {
   att: ['▸ Lihat tanggal alpha / terlambat / pagi', '▾ Sembunyikan rincian kehadiran'],
-  red: ['▸ Lihat siapa yang menginput', '▾ Sembunyikan rincian penebusan'],
-  kls: ['▸ Lihat status kelas (siap / belum validasi)', '▾ Sembunyikan status kelas']
+  red: ['▸ Lihat siapa yang menginput', '▾ Sembunyikan rincian penebusan']
 };
 
-function hasDetail(kind, s) {
-  return kind === 'kls' ? !!classCache[s.kelas] : !!detailCache[s.id + '|' + kind];
-}
-function fetchDetail(kind, s) {
-  return kind === 'kls' ? loadClassSummary(s.kelas) : loadDetail(kind, s.id);
-}
+function hasDetail(kind, s) { return !!detailCache[s.id + '|' + kind]; }
+function fetchDetail(kind, s) { return loadDetail(kind, s.id); }
 
 function initExpanders(box, s) {
   if (expState.id !== s.id) expState = { id: s.id, att: false, red: false, kls: false };
   box.querySelectorAll('[data-exp]').forEach(btn => { btn.onclick = () => toggleDetail(btn.dataset.exp); });
-  ['att', 'red', 'kls'].forEach(kind => {
+  ['att', 'red'].forEach(kind => {
     renderExpander(kind);
     // re-render after login/lock/refresh: if it was open, show it again (fetches only if not cached)
     if (expState[kind] && !hasDetail(kind, s)) fetchDetail(kind, s);
@@ -691,7 +805,7 @@ function statusChip(status) {
 
 function renderExpander(kind) {
   const btn = document.querySelector(`[data-exp="${kind}"]`);
-  const body = $({ att: 'expAtt', red: 'expRed', kls: 'expKls' }[kind]);
+  const body = $(kind === 'att' ? 'expAtt' : 'expRed');
   if (!btn || !body || !lastShown) return;
   const id = lastShown.s.id;
   const open = expState.id === id && expState[kind];
@@ -699,16 +813,6 @@ function renderExpander(kind) {
   btn.textContent = EXP_LABELS[kind][open ? 1 : 0];
   body.classList.toggle('on', open);
   if (!open) return;
-
-  if (kind === 'kls') {
-    const kelas = lastShown.s.kelas;
-    const list = classCache[kelas];
-    if (!list) { body.innerHTML = `<div class="exp-note">Menghitung seluruh kelas…</div>`; return; }
-    body.innerHTML = classSummaryHtml(kelas, list);
-    const open = body.querySelector('[data-open-class]');
-    if (open) open.onclick = () => { pauseForManual(); openClass(kelas); };
-    return;
-  }
 
   const rows = detailCache[id + '|' + kind];
   if (!rows) { body.innerHTML = `<div class="exp-note">Memuat…</div>`; return; }
@@ -732,44 +836,6 @@ function renderExpander(kind) {
           <div class="meta">oleh ${esc(r.guru || '-')} • ${r.created_at ? new Date(r.created_at).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' }) : '-'}</div>
         </div>
       </div>`).join('');
-  }
-}
-
-function classSummaryHtml(kelas, list) {
-  const total = list.length;
-  const ready = list.filter(s => s.ready).length;
-  const not = total - ready;
-  const pct = total ? Math.round((ready / total) * 100) : 0;
-
-  const fails = {};
-  list.forEach(s => s.requirements.forEach(r => { if (!r.ok) fails[r.label] = (fails[r.label] || 0) + 1; }));
-  const failLine = Object.entries(fails).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(k)}: ${v}`).join(' • ');
-
-  return `
-    <div class="kls-top"><b>${esc(kelas)}</b><span class="who-sub">${total} siswa • ${pct}% siap</span></div>
-    <div class="kls-bar"><div class="kls-fill" style="width:${pct}%"></div></div>
-    <div class="kls-nums">
-      <div class="kls-num ok"><span class="n">${ready}</span>siap validasi</div>
-      <div class="kls-num no"><span class="n">${not}</span>belum siap</div>
-    </div>
-    ${failLine ? `<div class="kls-fails">Yang paling sering kurang — ${failLine}</div>` : `<div class="kls-fails">Semua siswa di kelas ini sudah memenuhi syarat 🎉</div>`}
-    <button class="btn" data-open-class style="width:100%;">Lihat daftar siswa kelas →</button>`;
-}
-
-async function loadClassSummary(kelas) {
-  const key = 'kls|' + kelas;
-  if (detailInflight.has(key)) return;
-  detailInflight.add(key);
-  try {
-    const ids = roster.filter(s => s.kelas === kelas).map(s => s.id);
-    classCache[kelas] = await fetchAndCompute(ids);
-  } catch (err) {
-    console.error(err);
-    toast('Gagal menghitung kelas: ' + err.message, 'err');
-    if (lastShown && lastShown.s.kelas === kelas) expState.kls = false;   // collapse so the next click retries
-  } finally {
-    detailInflight.delete(key);
-    if (lastShown && lastShown.s.kelas === kelas) renderExpander('kls');
   }
 }
 
@@ -1072,7 +1138,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'm' || e.key === 'M') { toggleSound(); }
   else if (e.key === 'l' || e.key === 'L') { authButton(); }
   else if (e.key === 'p' || e.key === 'P') { payHotkey(); }
-  else if (e.key === 'k' || e.key === 'K') { if (lastShown) toggleDetail('kls'); }
+  else if (e.key === 'k' || e.key === 'K') { openClassIndex(); }
   else if (e.key === 'v' || e.key === 'V') { setView(viewMode === 'camera' ? 'manual' : 'camera'); }
   else if (e.key === 'Escape') { clearResult(); }
 });
