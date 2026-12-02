@@ -231,6 +231,8 @@ function showStudent(s, meta) {
     </div>
 
     <div class="reqs">${reqs}</div>
+    <button class="expander" data-exp="kls" style="margin-top:10px;"></button>
+    <div class="exp-body" id="expKls"></div>
 
     <div class="detail">
       <div class="detail-row"><span>Ekskul</span><b class="${s.regStatus === 'accepted' ? 'green' : 'red'}">${esc(regStatusLabel(s.regStatus))}</b></div>
@@ -626,6 +628,7 @@ async function refreshData() {
   try {
     await Promise.all([loadConfig(), loadRoster()]);
     Object.keys(detailCache).forEach(k => delete detailCache[k]);
+    Object.keys(classCache).forEach(k => delete classCache[k]);
     if (shownId) await openStudent(shownId, 'refresh');
     else if (shownKelas) await openClass(shownKelas);
     hint.textContent = 'Data diperbarui ✓';
@@ -645,29 +648,39 @@ async function refreshData() {
 // ============================================
 const detailCache = {};            // `${studentId}|att|red` -> rows
 const detailInflight = new Set();
-let expState = { id: null, att: false, red: false };
+const classCache = {};            // kelas -> computed students of that class
+let expState = { id: null, att: false, red: false, kls: false };
 
 const EXP_LABELS = {
   att: ['▸ Lihat tanggal alpha / terlambat / pagi', '▾ Sembunyikan rincian kehadiran'],
-  red: ['▸ Lihat siapa yang menginput', '▾ Sembunyikan rincian penebusan']
+  red: ['▸ Lihat siapa yang menginput', '▾ Sembunyikan rincian penebusan'],
+  kls: ['▸ Lihat status kelas (siap / belum validasi)', '▾ Sembunyikan status kelas']
 };
 
+function hasDetail(kind, s) {
+  return kind === 'kls' ? !!classCache[s.kelas] : !!detailCache[s.id + '|' + kind];
+}
+function fetchDetail(kind, s) {
+  return kind === 'kls' ? loadClassSummary(s.kelas) : loadDetail(kind, s.id);
+}
+
 function initExpanders(box, s) {
-  if (expState.id !== s.id) expState = { id: s.id, att: false, red: false };
+  if (expState.id !== s.id) expState = { id: s.id, att: false, red: false, kls: false };
   box.querySelectorAll('[data-exp]').forEach(btn => { btn.onclick = () => toggleDetail(btn.dataset.exp); });
-  ['att', 'red'].forEach(kind => {
+  ['att', 'red', 'kls'].forEach(kind => {
     renderExpander(kind);
     // re-render after login/lock/refresh: if it was open, show it again (fetches only if not cached)
-    if (expState[kind] && !detailCache[s.id + '|' + kind]) loadDetail(kind, s.id);
+    if (expState[kind] && !hasDetail(kind, s)) fetchDetail(kind, s);
   });
 }
 
 async function toggleDetail(kind) {
   if (!lastShown) return;
-  const id = lastShown.s.id;
+  const s = lastShown.s;
+  if (expState.id !== s.id) expState = { id: s.id, att: false, red: false, kls: false };
   expState[kind] = !expState[kind];
   renderExpander(kind);
-  if (expState[kind] && !detailCache[id + '|' + kind]) await loadDetail(kind, id);
+  if (expState[kind] && !hasDetail(kind, s)) await fetchDetail(kind, s);
 }
 
 function statusChip(status) {
@@ -678,7 +691,7 @@ function statusChip(status) {
 
 function renderExpander(kind) {
   const btn = document.querySelector(`[data-exp="${kind}"]`);
-  const body = $(kind === 'att' ? 'expAtt' : 'expRed');
+  const body = $({ att: 'expAtt', red: 'expRed', kls: 'expKls' }[kind]);
   if (!btn || !body || !lastShown) return;
   const id = lastShown.s.id;
   const open = expState.id === id && expState[kind];
@@ -686,6 +699,16 @@ function renderExpander(kind) {
   btn.textContent = EXP_LABELS[kind][open ? 1 : 0];
   body.classList.toggle('on', open);
   if (!open) return;
+
+  if (kind === 'kls') {
+    const kelas = lastShown.s.kelas;
+    const list = classCache[kelas];
+    if (!list) { body.innerHTML = `<div class="exp-note">Menghitung seluruh kelas…</div>`; return; }
+    body.innerHTML = classSummaryHtml(kelas, list);
+    const open = body.querySelector('[data-open-class]');
+    if (open) open.onclick = () => { pauseForManual(); openClass(kelas); };
+    return;
+  }
 
   const rows = detailCache[id + '|' + kind];
   if (!rows) { body.innerHTML = `<div class="exp-note">Memuat…</div>`; return; }
@@ -709,6 +732,44 @@ function renderExpander(kind) {
           <div class="meta">oleh ${esc(r.guru || '-')} • ${r.created_at ? new Date(r.created_at).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' }) : '-'}</div>
         </div>
       </div>`).join('');
+  }
+}
+
+function classSummaryHtml(kelas, list) {
+  const total = list.length;
+  const ready = list.filter(s => s.ready).length;
+  const not = total - ready;
+  const pct = total ? Math.round((ready / total) * 100) : 0;
+
+  const fails = {};
+  list.forEach(s => s.requirements.forEach(r => { if (!r.ok) fails[r.label] = (fails[r.label] || 0) + 1; }));
+  const failLine = Object.entries(fails).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(k)}: ${v}`).join(' • ');
+
+  return `
+    <div class="kls-top"><b>${esc(kelas)}</b><span class="who-sub">${total} siswa • ${pct}% siap</span></div>
+    <div class="kls-bar"><div class="kls-fill" style="width:${pct}%"></div></div>
+    <div class="kls-nums">
+      <div class="kls-num ok"><span class="n">${ready}</span>siap validasi</div>
+      <div class="kls-num no"><span class="n">${not}</span>belum siap</div>
+    </div>
+    ${failLine ? `<div class="kls-fails">Yang paling sering kurang — ${failLine}</div>` : `<div class="kls-fails">Semua siswa di kelas ini sudah memenuhi syarat 🎉</div>`}
+    <button class="btn" data-open-class style="width:100%;">Lihat daftar siswa kelas →</button>`;
+}
+
+async function loadClassSummary(kelas) {
+  const key = 'kls|' + kelas;
+  if (detailInflight.has(key)) return;
+  detailInflight.add(key);
+  try {
+    const ids = roster.filter(s => s.kelas === kelas).map(s => s.id);
+    classCache[kelas] = await fetchAndCompute(ids);
+  } catch (err) {
+    console.error(err);
+    toast('Gagal menghitung kelas: ' + err.message, 'err');
+    if (lastShown && lastShown.s.kelas === kelas) expState.kls = false;   // collapse so the next click retries
+  } finally {
+    detailInflight.delete(key);
+    if (lastShown && lastShown.s.kelas === kelas) renderExpander('kls');
   }
 }
 
@@ -966,6 +1027,7 @@ async function submitPayment() {
     if (error) throw error;
 
     closeModals();
+    delete classCache[target.kelas];     // class totals may have changed (a student may now be eligible)
     toast(`✓ Pembayaran ${rupiah(amount)} dicatat (${session.name})`, 'ok');
     playSaved();
     await openStudent(target.id, 'refresh');
@@ -1010,6 +1072,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'm' || e.key === 'M') { toggleSound(); }
   else if (e.key === 'l' || e.key === 'L') { authButton(); }
   else if (e.key === 'p' || e.key === 'P') { payHotkey(); }
+  else if (e.key === 'k' || e.key === 'K') { if (lastShown) toggleDetail('kls'); }
   else if (e.key === 'v' || e.key === 'V') { setView(viewMode === 'camera' ? 'manual' : 'camera'); }
   else if (e.key === 'Escape') { clearResult(); }
 });
