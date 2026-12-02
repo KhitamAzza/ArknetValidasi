@@ -921,6 +921,13 @@ function openPayModal() {
   openModal('payModal', 'payAmount');
 }
 
+// Hotkey P: open the payment dialog for the student on screen.
+function payHotkey() {
+  if (!lastShown) { toast('Buka data siswa dulu', 'info'); return; }
+  if (!session) { toast('Login admin dulu (tekan L)', 'info'); return; }
+  openPayModal();               // says "sudah lunas" itself when there is nothing to pay
+}
+
 function fillPayFull() {
   if (!lastShown) return;
   $('payAmount').value = lastShown.s.denda.sisa.toLocaleString('id-ID');
@@ -1002,6 +1009,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'r' || e.key === 'R') { refreshData(); }
   else if (e.key === 'm' || e.key === 'M') { toggleSound(); }
   else if (e.key === 'l' || e.key === 'L') { authButton(); }
+  else if (e.key === 'p' || e.key === 'P') { payHotkey(); }
   else if (e.key === 'v' || e.key === 'V') { setView(viewMode === 'camera' ? 'manual' : 'camera'); }
   else if (e.key === 'Escape') { clearResult(); }
 });
