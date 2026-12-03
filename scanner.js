@@ -373,6 +373,110 @@ function renderClassIndex() {
   if (btn) btn.onclick = calcAllClasses;
 }
 
+// ============================================
+// WHATSAPP REPORT
+// Recalculates every class (fresh numbers, lite queries), then builds the message.
+// ============================================
+let reportText = '';
+
+function classPercent(list) {
+  const total = list.length;
+  if (!total) return null;
+  const ready = list.filter(s => s.ready).length;
+  if (ready === total) return 100;
+  return Math.min(99, Math.round((ready / total) * 100));   // never show 100% unless everyone is ready
+}
+
+function buildReportText() {
+  const rows = classNames()
+    .map(c => ({ kelas: c.kelas, pct: classPercent(classCache[c.kelas] || []) }))
+    .filter(r => r.pct !== null);
+  const byName = (a, b) => a.kelas.localeCompare(b.kelas, 'id', { numeric: true });
+  const done = rows.filter(r => r.pct === 100).sort(byName);
+  const notDone = rows.filter(r => r.pct < 100).sort((a, b) => b.pct - a.pct || byName(a, b));   // highest first
+  const line = (r) => `${r.kelas} (${r.pct}%)`;
+
+  return [
+    'Prosentase penyelesaian validasi ekstrakurikuler',
+    '',
+    'Kelas sudah tervalidasi 100%',
+    '',
+    ...(done.length ? done.map(line) : ['-']),
+    '',
+    'Kelas belum selesai validasi',
+    ...(notDone.length ? notDone.map(line) : ['-'])
+  ].join('\n');
+}
+
+function renderReport() {
+  const box = $('result');
+  box.innerHTML = `
+    <div class="who-name">Laporan WhatsApp</div>
+    <div class="who-sub">Data dihitung ulang barusan. Periksa dulu sebelum dikirim.</div>
+    <pre class="report-pre">${esc(reportText)}</pre>
+    <div class="row-btns">
+      <button class="btn primary" id="reportSend">📤 Kirim ke WhatsApp</button>
+      <button class="btn" id="reportCopy">📋 Salin teks</button>
+    </div>
+    <div class="row-btns">
+      <button class="btn" id="reportRedo">🔄 Hitung ulang</button>
+      <button class="btn" id="reportBack">← Status kelas</button>
+    </div>`;
+  $('reportSend').onclick = sendReportWhatsApp;
+  $('reportCopy').onclick = copyReport;
+  $('reportRedo').onclick = openReport;
+  $('reportBack').onclick = openClassIndex;
+}
+
+function sendReportWhatsApp() {
+  // wa.me with no number opens WhatsApp's chat picker, so the admin chooses the group.
+  window.open('https://wa.me/?text=' + encodeURIComponent(reportText), '_blank');
+}
+
+async function copyReport() {
+  try {
+    await navigator.clipboard.writeText(reportText);
+  } catch (e) {
+    const ta = document.createElement('textarea');   // fallback for browsers without clipboard access
+    ta.value = reportText;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  }
+  toast('Teks laporan disalin', 'ok');
+}
+
+async function openReport() {
+  pauseForManual();
+  showingClassIndex = false;
+  shownKelas = null; shownId = null; lastShown = null;
+  $('empty').style.display = 'none';
+  const box = $('result');
+  box.style.display = 'block';
+
+  const names = classNames().map(c => c.kelas);
+  if (!names.length) { box.innerHTML = '<div class="exp-note">Data siswa belum dimuat</div>'; return; }
+  box.innerHTML = `<div class="who-name">Laporan WhatsApp</div><div class="exp-note" id="reportProg">Menghitung data terbaru… 0/${names.length} kelas</div>`;
+
+  Object.keys(classCache).forEach(k => delete classCache[k]);   // always send fresh numbers
+  try {
+    for (let i = 0; i < names.length; i += 3) {
+      await Promise.all(names.slice(i, i + 3).map(getClassList));
+      const p = $('reportProg');
+      if (p) p.textContent = `Menghitung data terbaru… ${Math.min(i + 3, names.length)}/${names.length} kelas`;
+    }
+  } catch (err) {
+    console.error(err);
+    box.innerHTML = `<div class="who-name">Laporan WhatsApp</div><div class="exp-note">Gagal menghitung (${esc(err.message)}). Laporan tidak dibuat supaya tidak salah kirim.</div>
+      <div class="row-btns"><button class="btn" id="reportRetry">Coba lagi</button></div>`;
+    $('reportRetry').onclick = openReport;
+    return;
+  }
+  reportText = buildReportText();
+  renderReport();
+}
+
 async function calcAllClasses() {
   const pending = classNames().map(c => c.kelas).filter(k => !classCache[k]);
   if (!pending.length) return;
@@ -1139,6 +1243,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'l' || e.key === 'L') { authButton(); }
   else if (e.key === 'p' || e.key === 'P') { payHotkey(); }
   else if (e.key === 'k' || e.key === 'K') { openClassIndex(); }
+  else if (e.key === 'w' || e.key === 'W') { openReport(); }
   else if (e.key === 'v' || e.key === 'V') { setView(viewMode === 'camera' ? 'manual' : 'camera'); }
   else if (e.key === 'Escape') { clearResult(); }
 });

@@ -55,7 +55,8 @@ h1 { font-size:16px; font-weight:800; margin-bottom:10px; }
 .chip.red { background:rgba(239,68,68,.15); color:var(--red); }
 .chip.yellow { background:rgba(245,158,11,.15); color:var(--yellow); }
 .chip.green { background:rgba(16,185,129,.15); color:var(--green); }
-.result-bar { display:flex; justify-content:flex-end; margin-bottom:10px; }
+.result-bar { display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap; margin-bottom:10px; }
+.report-pre { white-space:pre-wrap; word-break:break-word; background:var(--bg); border:1px solid var(--border); border-radius:12px; padding:14px; font-size:14px; line-height:1.7; margin:10px 0; font-family:inherit; }
 .btn.small { flex:none; padding:7px 12px; font-size:13px; }
 .class-pick { display:flex; align-items:center; gap:10px; padding:12px; border:1px solid var(--border); border-radius:12px; margin-top:6px; cursor:pointer; }
 .class-pick:active { background:var(--border); }
@@ -178,13 +179,14 @@ kbd { background:var(--bg); border:1px solid var(--border); border-bottom-width:
     <div class="keys">
       <kbd>Space</kbd> jeda / lanjut scan &nbsp; <kbd>Ctrl</kbd>+<kbd>K</kbd> atau <kbd>/</kbd> cari<br>
       <kbd>↑</kbd><kbd>↓</kbd> pilih &nbsp; <kbd>Enter</kbd> buka &nbsp; <kbd>Esc</kbd> bersihkan<br>
-      <kbd>R</kbd> muat ulang data &nbsp; <kbd>M</kbd> suara &nbsp; <kbd>L</kbd> login / kunci &nbsp; <kbd>V</kbd> kamera / manual &nbsp; <kbd>P</kbd> bayar denda &nbsp; <kbd>K</kbd> status kelas (semua kelas)
+      <kbd>R</kbd> muat ulang data &nbsp; <kbd>M</kbd> suara &nbsp; <kbd>L</kbd> login / kunci &nbsp; <kbd>V</kbd> kamera / manual &nbsp; <kbd>P</kbd> bayar denda &nbsp; <kbd>K</kbd> status kelas (semua kelas) &nbsp; <kbd>W</kbd> laporan WhatsApp
     </div>
   </div>
 
   <!-- RIGHT: result -->
   <div class="panel" id="resultPanel">
     <div class="result-bar">
+      <button class="btn small" id="btnReport" onclick="openReport()">📤 Laporan WA <kbd>W</kbd></button>
       <button class="btn small" id="btnKelas" onclick="openClassIndex()">🏫 Status kelas <kbd>K</kbd></button>
     </div>
     <div class="empty" id="empty">
